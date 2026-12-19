@@ -216,6 +216,17 @@ Din `docs/team/api-security-review-2026-11-07.md` și `docs/team/hsmcpay-gap-ana
 7. **Tabele de preț scriibile** (`token_metrics`, `swap_rates`) — un user care poate seta prețul poate
    transforma balanță fabricată în payout real.
 8. **Adrese de contract străine în RPC-ul de bridge** + hash de depunere fabricat (secțiunea 3.3).
+9. **`/api/transfer` IDOR cross-user** — `userId` luat din body (`api-server.ts:2442`), niciodată
+   comparat cu subiectul JWT; orice cont self-registered poate mișca wallet-urile altui user.
+10. **Kill-switch-ul de sell incomplet** — `payout.paid` / `payout.failed` / `payout.canceled` în
+   `handleStripeWebhook` (`:2385-2418`) nu verifică `HSMCPAY_SELL_ENABLED`.
+11. **Mining-server creditează HSMC fără gate** — `server/mining-server.ts:543-573` creditează +50
+   HSMC oricărei adrese; gate-ul WS trece când `MINING_API_KEY` e unset (`:106`).
+
+Suplimentar, din harta căilor de bani (`docs/team/money-p0-fix-spec-2026-12-19.md`, addendum
+2026-12-19): `/auth/register` e public și neconfirmat (orice gate „JWT required" e self-service),
+`/stripe/create-payment-intent` creează PaymentIntents orfane, autorizarea de card aprobă carduri
+necunoscute, iar alte 13 tabele sunt scriibile prin `/rest/v1`.
 
 Niciuna nu e expusă public azi (API-ul nu rulează public), dar toate se activează la expunere.
 
