@@ -115,7 +115,7 @@ false. `POST /bridge/lock` răspunde 410 cu `status: "bridge_disabled"` și `dep
 reală de lock/mint rămâne doar în spatele flagului. Adresele terțe (WMATIC, token ERC-20, BSC) și
 `whsmc_contract()` au fost șterse din cod, la fel literalele Solana/XMR/BTC și `0xFeeVault…`.
 Rutele de citire (`/bridge/status/:id`, `/bridge/stats`, `/bridge/verify-proof`, `/bridge/relay-queue`)
-PRntorc zerouri/goală cu `bridge_enabled:false`, `deployed:false`, fără hash-uri, fără
+întorc zerouri/goală cu `bridge_enabled:false`, `deployed:false`, fără hash-uri, fără
 `success_rate_pct: 100` inventat. Teste Rust: flag implicit off, 410 pe lock, payload fără `0x`/hash
 de 64 hex, grep în sursă că adresele și `whsmc_contract` lipsesc. Rămân neatinse: placeholder-ele
 `0x…1001`–`1005` din `hsmc-core/src/transaction.rs`, serviciul TS `bridge/src/` și textele de
