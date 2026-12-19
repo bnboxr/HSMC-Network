@@ -142,11 +142,33 @@ Rulează live pe platformă. Ce lipsește: copy-ul de produs trebuie ținut sinc
 
 ### 3.7 Android — 45%
 
-`android-native/` (Kotlin + Compose), **15 ecrane conectate** în `AppNavGraph.kt:115-208`: creare/
-import portofel BIP39, deblocare biometrică, sold real din `/utxo/{address}`, trimitere reală,
-istoric, setări. Keystore Android + `BiometricPrompt` reale. **Blocaje Play Store:** `targetSdk = 34`
-(`app/build.gradle.kts:25`) și lipsește `signingConfig` de release (`:49`); niciodată construit în
-release. Lipsesc: send-uri private, staking, mining, HSMCPay, hardware wallet.
+`android-native/` (Kotlin + Compose) e candidatul de publicare, **15 ecrane conectate** în
+`AppNavGraph.kt:115-208`: creare/import portofel BIP39, deblocare biometrică, sold real din
+`/utxo/{address}`, trimitere reală, istoric, setări. Keystore Android + `BiometricPrompt` reale.
+Toate endpoint-urile pe care le cheamă există (`/node-proxy`: health, utxo, tx/submit, tx/{hash},
+address/{address}/txs).
+
+Audit de release (2026-12-19), blocaje:
+- **Play Store:** `targetSdk = 34` (`app/build.gradle.kts:25`) → 35; fără `signingConfig` de release
+  (`:38-52`), fără keystore, `.gitignore` nu ignoră `*.jks`; release-ul (R8 + shrinkResources)
+  niciodată compilat — CI rulează doar `assembleDebug` (`.github/workflows/android.yml:84`).
+- **Cheia de operator e în APK:** `HSMC_API_KEY` ajunge în `BuildConfig`
+  (`build.gradle.kts:12-16,35`) și în fiecare APK de debug din CI (`android.yml:33,84`); trimisă ca
+  `x-api-key` (`NodeClient.kt:188-192`). Cine dezarhivează APK-ul are cheia care deschide toate
+  rutele ne-publice ale API-ului.
+- **Fără API public:** `API_BASE_URL = https://hsmc-network.ctonew.app` (`:32`); API-ul nu e expus
+  public, domeniul `hsmc.network` nu e înregistrat.
+- **Tranzacțiile nu se semnează:** `SubmitTxRequest` nu are câmp de semnătură (`types.rs:37-50`);
+  „Send" trimite o tranzacție nesemnată pentru orice adresă.
+- **P1:** ecranul de import seed fără `FLAG_SECURE` (`ImportWalletScreen.kt:67-74`); lipsește
+  `dataExtractionRules` (cerința R8); permisiuni nefolosite `VIBRATE`, `POST_NOTIFICATIONS`;
+  `DEFAULT_NODE_URL` de emulator `http://10.0.2.2:8080` în release (`AppConstants.kt:34`);
+  `User-Agent` nesetat explicit; `LOCAL_DEBUG_HOSTS` acceptat și în release.
+- **`mobile/` (React Native): NU se publică.** Criptografie falsă (`mobile/src/services/crypto.ts:40-182`),
+  hash-uri de tx fabricate (`api.ts:392-396`), PATCH direct pe `wallets.balance`, cleartext,
+  `applicationId` identic cu `android-native/`. De arhivat.
+
+Lipsesc: send-uri private, staking, mining, HSMCPay, hardware wallet.
 
 ### 3.8 Securitate — 35%
 
@@ -265,7 +287,7 @@ itemul 2 **nu se poate implementa pe nodul de azi**; sell-ul rămâne oprit pân
 5. **Repară jobul CI Rust.** `build`/`node-binary` eșuează la compilarea C++ a `librocksdb-sys` pe
    runner (cc-rs, OOM/eroare de compilare). E infrastructură, nu cod — dar până nu e reparat, nicio
    schimbare Rust nu e validată de CI.
-6. **Android release:** semnare, `targetSdk`, copy onest, apoi pachet.
+6. **Android release:** `targetSdk` 35, semnare + keystore, scos `HSMC_API_KEY` din APK/CI, `FLAG_SECURE` pe importul de seed, `dataExtractionRules`, apoi pachet; `mobile/` arhivat.
 7. **Go-to-market, doar după 1–4:** domeniu înregistrat, URL-uri reale în listings, audit extern,
    abia apoi depunere la exchange-uri.
 
@@ -278,6 +300,12 @@ itemul 2 **nu se poate implementa pe nodul de azi**; sell-ul rămâne oprit pân
 | Treasury | construim contract on-chain **sau** retragem public promisiunea de treasury verificabil / buyback | retragere până există contract și tranzacții reale |
 | Wording confidențialitate în listings | „roadmap, nu livrat" — veto sau aprobare | aprobare: e singura variantă care rezistă la verificare |
 | Android: acces la nod | prin API server **sau** RPC direct; cine semnează tranzacțiile | prin API server, semnare pe device |
+| Android: ce aplicație se publică | `android-native/` (Kotlin) **sau** `mobile/` (React Native) | `android-native/`; `mobile/` are criptografie falsă și hash-uri fabricate |
+| Android: autentificarea în API | cheia de operator în APK (extractibilă, deschide tot API-ul) **sau** JWT per user **sau** rută publică doar-pentru-portofel | JWT per user sau rută publică restrânsă; scoasă cheia din `BuildConfig` și din CI |
+| Android: host-ul API de producție | domeniul + TLS + proxy `/node-proxy` | fără el, release-ul nu are backend |
+| Android: keystore + Play Console | cine generează cheia de upload, cine o păstrează, ce cont Google | owner-ul; Play cere și politică de confidențialitate publicată |
+| Android: semnarea tranzacțiilor | cine semnează și cu ce; „Send" se lansează înainte de verificare în consens? | nu se lansează „Send" nesemnat |
+| Android: notificări | implementăm sau scoatem `POST_NOTIFICATIONS` + cardul din Settings | scoatem până există funcția |
 | Domeniu | datele reale de registrant (nume, adresă, telefon, email) | fără ele nu există URL public |
 | Stripe | chei de **test** pentru HSMCPay | fără ele fluxul de cumpărare rămâne „scris, niciodată rulat" |
 
