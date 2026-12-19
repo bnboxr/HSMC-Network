@@ -110,10 +110,16 @@ funcționează ca side-ledger, nu e în validarea blocurilor.
 8 decimale, cap 500M, minter = BridgeMinter, replay guard pe hash). **Nu au fost deployate niciodată**,
 nu există `contracts/deployments/`, nu există adresă publicată.
 
-**Problemă deschisă, de reparat prima:** `hsmc-rpc/src/bridge.rs:43-52` returnează ca „contract wHSMC"
-adrese care nu sunt ale proiectului (pe Polygon adresa publică WMATIC, pe Ethereum un token ERC-20
-existent, pe BSC o terță adresă), iar `bridge_lock` fabrică `mainnet_tx_hash` din input-uri
-(`bridge.rs:288-290`). Un client care le folosește ar trimite fonduri către alt contract.
+**Închis (PR #39):** `hsmc-rpc/src/bridge.rs` are acum kill-switch `HSMC_BRIDGE_ENABLED`, implicit
+false. `POST /bridge/lock` răspunde 410 cu `status: "bridge_disabled"` și `deployed: false`; logica
+reală de lock/mint rămâne doar în spatele flagului. Adresele terțe (WMATIC, token ERC-20, BSC) și
+`whsmc_contract()` au fost șterse din cod, la fel literalele Solana/XMR/BTC și `0xFeeVault…`.
+Rutele de citire (`/bridge/status/:id`, `/bridge/stats`, `/bridge/verify-proof`, `/bridge/relay-queue`)
+întorc zerouri/goală cu `bridge_enabled:false`, `deployed:false`, fără hash-uri, fără
+`success_rate_pct: 100` inventat. Teste Rust: flag implicit off, 410 pe lock, payload fără `0x`/hash
+de 64 hex, grep în sursă că adresele și `whsmc_contract` lipsesc. Rămân neatinse: placeholder-ele
+`0x…1001`–`1005` din `hsmc-core/src/transaction.rs`, serviciul TS `bridge/src/` și textele de
+marketing despre bridge din `RustNodePage`/`WhitepaperPage`.
 
 ### 3.4 HSMCPay — 30%
 
@@ -238,7 +244,7 @@ Din `docs/team/api-security-review-2026-11-07.md` și `docs/team/hsmcpay-gap-ana
 6. **Webhook care marchează procesat înainte de a face lucrul.**
 7. **Tabele de preț scriibile** (`token_metrics`, `swap_rates`) — un user care poate seta prețul poate
    transforma balanță fabricată în payout real.
-8. **Adrese de contract străine în RPC-ul de bridge** + hash de depunere fabricat (secțiunea 3.3).
+8. ~~**Adrese de contract străine în RPC-ul de bridge** + hash de depunere fabricat~~ — **închis (PR #39)**: bridge-ul e oprit implicit (`HSMC_BRIDGE_ENABLED=false`), `/bridge/lock` → 410, adresele șterse din cod (secțiunea 3.3).
 9. **`/api/transfer` IDOR cross-user** — `userId` luat din body (`api-server.ts:2442`), niciodată
    comparat cu subiectul JWT; orice cont self-registered poate mișca wallet-urile altui user.
 10. **Kill-switch-ul de sell incomplet** — `payout.paid` / `payout.failed` / `payout.canceled` în
@@ -250,7 +256,6 @@ Suplimentar, din harta căilor de bani (`docs/team/money-p0-fix-spec-2026-12-19.
 2026-12-19): `/auth/register` e public și neconfirmat (orice gate „JWT required" e self-service),
 `/stripe/create-payment-intent` creează PaymentIntents orfane, autorizarea de card aprobă carduri
 necunoscute, iar alte 13 tabele sunt scriibile prin `/rest/v1`.
-
 Niciuna nu e expusă public azi (API-ul nu rulează public), dar toate se activează la expunere.
 
 **Spec de implementare (2026-12-19):** `docs/team/money-p0-fix-spec-2026-12-19.md` — pentru
@@ -271,16 +276,14 @@ itemul 2 **nu se poate implementa pe nodul de azi**; sell-ul rămâne oprit pân
 
 ## 7. Următorii pași, în ordine
 
-1. **Închide bridge-ul în RPC** — `HSMC_BRIDGE_ENABLED=false` implicit, `/bridge/lock` → 410, adresele
-   terțe șterse din cod (nu ascunse în spatele unui flag), `deployed: false` în toate răspunsurile,
-   teste care verifică absența lor. Model: PR #26.
+1. ~~**Închide bridge-ul în RPC**~~ — **făcut (PR #39)**: `HSMC_BRIDGE_ENABLED=false` implicit, `/bridge/lock` → 410,
+   adresele terțe șterse din cod, `deployed: false` în toate răspunsurile, teste Rust care verifică absența lor.
 2. **Închide P0-urile de bani** din secțiunea 6, după spec-ul din `docs/team/money-p0-fix-spec-2026-12-19.md`,
    în ordinea **4 → 1 → 7 → 3 → 5 → 6 → 2**, fiecare cu testele runtime care dovedesc că exploatarea e
    blocată (nu doar că „codul arată bine"). Testele existente care encodează vulnerabilitățile
    (`wallet.test.ts`, `full-flow.test.ts`, `hsmcpay-sell-disabled.test.ts`, `stripe*.test.ts`,
    `treasury.test.ts`, `helpers/api-server.ts`) se schimbă în același PR. Itemul 2 depinde de
-   blocajul de nod de mai sus.
-3. **Rulează planul QA de 40 de cazuri** (`docs/team/security-verification-plan-2026-11-07.md`) și
+   blocajul de nod de mai sus.3. **Rulează planul QA de 40 de cazuri** (`docs/team/security-verification-plan-2026-11-07.md`) și
    fă-l gate de release. Azi testele existente encodează 3 dintre vulnerabilități; `tests/security/`
    nu există încă. Planul de teste pentru P0-urile de bani (fișiere, profile OPEN/LOCKED/FLAG-ON,
    cazuri 1.1–7.9, testele existente care se schimbă) e în
@@ -367,7 +370,7 @@ bun run test:integration # bun test tests/ (integrare API)
    există verificare formală în practică.
 5. **Producătorul de blocuri ignoră ținta de timp.** Parametrul e `_target_block_time_ms` și nu e
    folosit; bucla minează cu pauză de 50 ms.
-6. **Adresele din `bridge.rs` nu sunt ale proiectului** (vezi 3.3) — nu le afișa, nu le trimite.
+6. **Adresele terțe au fost scoase din `bridge.rs` (PR #39); bridge-ul e oprit implicit.** Rămân placeholder-e `0x…1001`–`1005` în `hsmc-core/src/transaction.rs` și texte de marketing în `RustNodePage`/`WhitepaperPage` — nu le afișa ca adrese reale.
 7. **`mobile/` (React Native) nu a fost verificat** de nimeni. Tratează-l ca necunoscut.
 8. **Nu rula `cargo build` cu memorie puțină** — compilarea RocksDB are nevoie de RAM; folosește
    `-j 1` sau `CARGO_BUILD_JOBS=1`. Directorul `/tmp/hsmc-target` de la o compilare anterioară ocupa

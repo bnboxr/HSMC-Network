@@ -147,8 +147,10 @@ Nu există adresă de contract wHSMC pe nicio rețea. Orice adresă de contract 
   (880 linii: `connectors/`, `monitor.ts`, `types.ts`) și un modul Rust în RPC
   (`rust-node/hsmc-rpc/src/bridge.rs`, 722 linii, rute `/bridge/lock`, `/bridge/status/:id`,
   `/bridge/stats`, `/bridge/verify-proof`, `/bridge/relay-queue`).
-- `bridge_lock` **nu verifică nicio depunere on-chain**: calculează un „mainnet_tx_hash" determinist
-  din inputurile cererii (`bridge.rs:288-293`) și întoarce calldata de mint. Vezi 5.c.
+- **RPC-ul de bridge este oprit implicit** (`HSMC_BRIDGE_ENABLED`, default `false`): `POST /bridge/lock`
+  răspunde **410** cu `code: "hsmc_bridge_disabled"`, iar `/bridge/status`, `/bridge/stats`,
+  `/bridge/verify-proof`, `/bridge/relay-queue` raportează doar zerouri/liste goale și `deployed: false`,
+  fără nicio adresă de contract, hash sau proof. Vezi 5.c.
 
 ---
 
@@ -320,23 +322,25 @@ Consecințe directe, verificabile:
 ### (c) wHSMC / BridgeMinter sunt scrise, dar niciodată deployate
 
 - `contracts/deployments/` nu există; nu există adresă publicată, nici măcar pe testnet.
-- **Adrese hardcodate, care nu sunt ale proiectului.** `hsmc-rpc/src/bridge.rs:44-51` returnează
-  ca „contract wHSMC":
-  - BSC → `0xA193E42526F1FEA8C99AF609dcEabf30C1c29fAA`
-  - Ethereum → `0x4d224452801ACEd8B2F0aebE155379bb5D594381`
-  - Polygon → `0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270`
-  - Solana → `wHSMCTokenMintAddressXXXXXXXXXXXXXXXXXXXXXXXX` (literal, placeholder)
-  - XMR → `atomic_swap_contract_xmr` (literal), BTC → `htlc_contract_btc` (literal)
-
-  Ultimele două sunt evident placeholder-e. Primele trei sunt adrese în format valid care **nu
-  corespund niciunui contract al proiectului**; valoarea de pe Polygon este adresa publică bine
-  cunoscută a WMATIC, iar cea de pe Ethereum a unui token ERC-20 existent (APE) — verificabil pe un
-  explorer public, de confirmat de owner. Tratarea lor ca
-  adrese wHSMC este o eroare gravă de prezentare: un client care le folosește trimite fonduri către
-  alt contract. **Trebuie înlocuite cu TBD până la un deployment real.**
-- `bridge_lock` fabrică dovada: `mainnet_tx_hash` este calculat din `(from, to, amount, now)`
-  (`bridge.rs:288-290`), nu observat pe lanț. Nu există verificare a unei depuneri reale, deci nu
-  există bridge.
+- **Adresele hardcodate au fost șterse din cod.** `hsmc-rpc/src/bridge.rs` nu mai returnează nicio
+  adresă de contract: `whsmc_contract()` a fost eliminată, iar răspunsurile raportează `deployed: false`
+  și niciun câmp de contract. Fostele valori — Polygon `0x0d500B1d…` (WMATIC), Ethereum `0x4d224452…`
+  (token ERC-20 existent), BSC `0xA193E425…` — **nu mai există în fișier**, împreună cu placeholder-ele
+  Solana/XMR/BTC și cu adresa fabricată a fee vault-ului. Un test Rust de tip source-grep
+  (`source_has_no_fabricated_addresses_and_gates_the_lock`) păzește acest lucru.
+- **Bridge-ul RPC este oprit implicit:** `HSMC_BRIDGE_ENABLED`, default `false` (același tipar ca
+  `HSMCPAY_SELL_ENABLED` / `TREASURY_BUYBACK_ENABLED` din PR #26). `POST /bridge/lock` răspunde **410**
+  cu `code: "hsmc_bridge_disabled"`, `status: "bridge_disabled"`, `deployed: false` și mesajul onest:
+  „Bridge is disabled: no wHSMC contract is deployed on any chain and the node does not verify
+  on-chain deposits, so no HSMC can be locked and no wHSMC can be minted. Nothing was locked, queued
+  or minted.” Logica reală de lock/calldata rămâne în spatele flag-ului.
+- `/bridge/status`, `/bridge/stats`, `/bridge/verify-proof`, `/bridge/relay-queue` sunt oneste cât timp
+  flag-ul e oprit: zerouri și liste goale, `deployed: false`, fără adrese, fără hash-uri, fără volume
+  inventate (`success_rate_pct: null`), fără proof-uri. Teste: `bridge_flag_defaults_to_off`,
+  `lock_is_refused_with_410_when_bridge_disabled`, `read_routes_report_only_zeros_while_bridge_disabled`.
+- `bridge_lock` calcula `mainnet_tx_hash` din `(from, to, amount, now)` și îl returna ca depunere
+  observată; acum nu mai este accesibil cât timp flag-ul e oprit. Nu există verificare a unei depuneri
+  reale, deci nu există bridge.
 
 ### (d) `hsmc-mpc`, `hsmc-amm` și `hsmc-pos` sunt crate-uri orfane
 
@@ -442,7 +446,6 @@ Acestea sunt verificabile în `main` azi și trebuie tratate înainte de orice c
 
 | Afirmație rămasă în repo | Adevărul | Unde |
 |---|---|---|
-| Adrese „contract wHSMC" pe BSC/ETH/Polygon | Nu există niciun contract deployat; adresele nu sunt ale proiectului (una este WMATIC pe Polygon) | `rust-node/hsmc-rpc/src/bridge.rs:44-51` |
 | „Production-Ready" în titlul contractelor | Scrise și testate local, **nedeployate** | `contracts/README.md:1-4` |
 | „All 10 Chains" în ghidul de deployment | 9 scripturi, zero deployment-uri executate | `contracts/DEPLOY_GUIDE.md:1-20` |
 | Header „HSMC Node v2.0 — Full Production Orchestration" | Nod genesis-only, fără P2P, fără verificare criptografică | `rust-node/hsmc-node/src/main.rs:1-13` |
