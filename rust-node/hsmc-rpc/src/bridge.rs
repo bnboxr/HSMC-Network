@@ -3,11 +3,52 @@
 /// mint proof verification, fee vault, nonce replay protection
 
 use axum::{extract::{State, Path}, Json};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use std::{sync::Arc, collections::HashMap};
 use tracing::{info, warn};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use crate::server::AppState;
+
+// ═══════════════════════════════════════════════════════════════════
+// BRIDGE KILL-SWITCH — HSMC_BRIDGE_ENABLED, default false
+// ═══════════════════════════════════════════════════════════════════
+//
+// Same pattern as PR #26 (HSMCPAY_SELL_ENABLED / TREASURY_BUYBACK_ENABLED):
+// no wHSMC contract is deployed on any chain (contracts/deployments/ does not
+// exist) and the node cannot observe an on-chain deposit. While the flag is
+// off, every route that would create a lock or a mint intent is refused with
+// 410 and nothing is written; the read routes report only zeros and empty
+// lists, with no contract address, hash, volume or proof.
+
+pub const BRIDGE_DISABLED_MESSAGE: &str =
+    "Bridge is disabled: no wHSMC contract is deployed on any chain and the node does not verify on-chain deposits, so no HSMC can be locked and no wHSMC can be minted. Nothing was locked, queued or minted.";
+
+/// `HSMC_BRIDGE_ENABLED=true` turns the bridge on; unset or anything else = off.
+fn bridge_enabled_from(value: Option<&str>) -> bool {
+    value == Some("true")
+}
+
+pub fn bridge_enabled() -> bool {
+    bridge_enabled_from(std::env::var("HSMC_BRIDGE_ENABLED").ok().as_deref())
+}
+
+/// The body of every 410 answer while the bridge is disabled.
+pub fn bridge_disabled_body() -> serde_json::Value {
+    serde_json::json!({
+        "ok": false,
+        "error": BRIDGE_DISABLED_MESSAGE,
+        "status": "bridge_disabled",
+        "code": "hsmc_bridge_disabled",
+        "deployed": false,
+    })
+}
+
+/// 410 Gone — the bridge is off.
+pub fn bridge_disabled_response() -> Response {
+    (StatusCode::GONE, Json(bridge_disabled_body())).into_response()
+}
 
 // ═══════════════════════════════════════════════════════════════════
 // TYPES
@@ -40,15 +81,10 @@ impl DestChain {
         matches!(self, Self::Bsc | Self::Eth | Self::Polygon)
     }
 
-    pub fn whsmc_contract(&self) -> &'static str {
-        match self {
-            Self::Bsc     => "0xA193E42526F1FEA8C99AF609dcEabf30C1c29fAA",
-            Self::Eth     => "0x4d224452801ACEd8B2F0aebE155379bb5D594381",
-            Self::Polygon => "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270",
-            Self::Solana  => "wHSMCTokenMintAddressXXXXXXXXXXXXXXXXXXXXXXXX",
-            Self::Xmr     => "atomic_swap_contract_xmr",
-            Self::Btc     => "htlc_contract_btc",
-        }
+    /// No wHSMC contract exists on any chain — `contracts/deployments/` is
+    /// empty and nothing was ever deployed. There is no address to report.
+    pub fn deployed(&self) -> bool {
+        false
     }
 
     pub fn name(&self) -> &'static str {
@@ -127,7 +163,8 @@ pub struct BridgeLockResponse {
     pub mainnet_tx_hash: String,
     pub dest_chain: String,
     pub dest_chain_id: Option<u64>,
-    pub evm_contract: String,
+    /// Always false: no wHSMC contract is deployed on any chain.
+    pub deployed: bool,
     /// ABI-encoded calldata for wHSMC.mint(to, amount, txHash) — EVM only
     pub mint_calldata: Option<String>,
     /// Solana SPL instruction data (base64) — Solana only
@@ -142,7 +179,6 @@ pub struct BridgeLockResponse {
     pub relay_time_secs: u64,
     pub confirmations_required: u32,
     pub expires_at: i64,
-    pub fee_vault_address: String,
     pub mint_proof_hash: String,
     pub error: Option<String>,
 }
@@ -224,7 +260,6 @@ pub struct FeeVault {
     pub total_collected_hsmc: f64,
     pub withdrawable_units: u64,
     pub last_withdrawal_at: Option<i64>,
-    pub vault_address: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default, Clone)]
@@ -245,9 +280,24 @@ pub struct BridgeChainStats {
 // ═══════════════════════════════════════════════════════════════════
 
 /// POST /bridge/lock — lock HSMC, enqueue relay, return mint calldata
+///
+/// Refused with 410 while HSMC_BRIDGE_ENABLED is off (the default): the
+/// implementation below is kept behind the flag for the day a real wHSMC
+/// deployment and an on-chain deposit verifier exist.
 pub async fn bridge_lock(
     State(state): State<Arc<AppState>>,
     Json(req): Json<BridgeLockRequest>,
+) -> Response {
+    if !bridge_enabled() {
+        warn!("Bridge lock refused — bridge disabled (HSMC_BRIDGE_ENABLED is not \"true\"). Nothing was locked, queued or minted.");
+        return bridge_disabled_response();
+    }
+    bridge_lock_enabled(state, req).await.into_response()
+}
+
+async fn bridge_lock_enabled(
+    state: Arc<AppState>,
+    req: BridgeLockRequest,
 ) -> Json<BridgeLockResponse> {
     let now = chrono::Utc::now().timestamp();
     let expires_at = now + 3600; // 1h window
@@ -344,7 +394,6 @@ pub async fn bridge_lock(
     bridge.fee_vault.total_collected_units += bridge_fee;
     bridge.fee_vault.total_collected_hsmc  += bridge_fee as f64 / 1e8;
     bridge.fee_vault.withdrawable_units    += bridge_fee;
-    bridge.fee_vault.vault_address = "0xFeeVault000000000000000000000000000000000".into();
 
     // ── Update per-chain stats ────────────────────────────────────────
     if let Some(stats) = bridge.stats.get_mut(&req.dest_chain) {
@@ -371,7 +420,7 @@ pub async fn bridge_lock(
         mainnet_tx_hash,
         dest_chain: req.dest_chain.name().into(),
         dest_chain_id: req.dest_chain.chain_id(),
-        evm_contract: req.dest_chain.whsmc_contract().into(),
+        deployed: req.dest_chain.deployed(),
         mint_calldata,
         spl_instruction,
         htlc_script,
@@ -382,7 +431,6 @@ pub async fn bridge_lock(
         relay_time_secs: req.dest_chain.relay_time_secs(),
         confirmations_required: req.dest_chain.confirmations_required(),
         expires_at,
-        fee_vault_address: "0xFeeVault000000000000000000000000000000000".into(),
         mint_proof_hash,
         error: None,
     })
@@ -393,12 +441,30 @@ pub async fn bridge_status(
     State(state): State<Arc<AppState>>,
     Path(lock_id): Path<String>,
 ) -> Json<serde_json::Value> {
+    let enabled = bridge_enabled();
     let bridge = state.bridge.read().await;
+    Json(bridge_status_json(&bridge, &lock_id, enabled))
+}
+
+/// While the bridge is disabled no lock can exist, so the only honest answer
+/// is "not found" with `deployed: false` — no hash is echoed.
+fn bridge_status_json(bridge: &BridgeState, lock_id: &str, enabled: bool) -> serde_json::Value {
+    if !enabled {
+        return serde_json::json!({
+            "found": false,
+            "lock_id": lock_id,
+            "bridge_enabled": false,
+            "deployed": false,
+            "error": "Lock not found",
+            "note": "The bridge is disabled: no wHSMC contract is deployed and no HSMC was locked, so no lock exists.",
+        });
+    }
     match bridge.relay_queue.iter().find(|e| e.lock_id == lock_id || e.mainnet_tx_hash == lock_id) {
         Some(entry) => {
             let elapsed = chrono::Utc::now().timestamp() - entry.created_at;
             let eta_secs = entry.dest_chain.relay_time_secs().saturating_sub(elapsed as u64);
-            Json(serde_json::json!({
+            serde_json::json!({
+                "found": true,
                 "lock_id": entry.lock_id,
                 "mainnet_tx_hash": entry.mainnet_tx_hash,
                 "dest_chain": entry.dest_chain.name(),
@@ -414,34 +480,47 @@ pub async fn bridge_status(
                 "error_log": entry.error_log,
                 "eta_secs": if entry.status == RelayStatus::Completed { 0 } else { eta_secs },
                 "elapsed_secs": elapsed,
-            }))
+                "deployed": entry.dest_chain.deployed(),
+            })
         }
-        None => Json(serde_json::json!({
+        None => serde_json::json!({
+            "found": false,
             "error": "Lock not found",
             "lock_id": lock_id,
-            "note": "Locks expire after 1 hour. Check the lock_id or mainnet_tx_hash.",
-        }))
+            "note": "No lock with this id exists on this node.",
+        }),
     }
 }
 
 /// GET /bridge/stats — per-chain TVL, relay counts, fee vault summary
 pub async fn bridge_stats(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let enabled = bridge_enabled();
     let bridge = state.bridge.read().await;
-    let queue_size   = bridge.relay_queue.len();
-    let pending      = bridge.relay_queue.iter().filter(|e| e.status == RelayStatus::Pending || e.status == RelayStatus::Queued).count();
-    let completed    = bridge.relay_queue.iter().filter(|e| e.status == RelayStatus::Completed).count();
-    let failed       = bridge.relay_queue.iter().filter(|e| e.status == RelayStatus::Failed).count();
-    let total_locked: u64 = bridge.stats.values().map(|s| s.total_locked_units).sum();
+    Json(bridge_stats_json(&bridge, enabled))
+}
+
+/// While the bridge is disabled this reports only zeros and empty lists:
+/// no contract address, no invented volume, no invented success rate.
+fn bridge_stats_json(bridge: &BridgeState, enabled: bool) -> serde_json::Value {
+    // While disabled, read from an empty state: zeros and empty lists only.
+    let empty_state = BridgeState::default();
+    let b: &BridgeState = if enabled { bridge } else { &empty_state };
+
+    let queue_size   = b.relay_queue.len();
+    let pending      = b.relay_queue.iter().filter(|e| e.status == RelayStatus::Pending || e.status == RelayStatus::Queued).count();
+    let completed    = b.relay_queue.iter().filter(|e| e.status == RelayStatus::Completed).count();
+    let failed       = b.relay_queue.iter().filter(|e| e.status == RelayStatus::Failed).count();
+    let total_locked: u64 = b.stats.values().map(|s| s.total_locked_units).sum();
 
     let chains: Vec<serde_json::Value> = [
         DestChain::Bsc, DestChain::Eth, DestChain::Polygon,
         DestChain::Solana, DestChain::Xmr, DestChain::Btc,
     ].iter().map(|chain| {
-        let stats = bridge.stats.get(chain).cloned().unwrap_or_default();
+        let stats = b.stats.get(chain).cloned().unwrap_or_default();
         serde_json::json!({
             "chain": chain.name(),
             "chain_id": chain.chain_id(),
-            "contract": chain.whsmc_contract(),
+            "deployed": chain.deployed(),
             "fee_bps": chain.fee_bps(),
             "min_bridge_hsmc": chain.min_amount() as f64 / 1e8,
             "relay_time_secs": chain.relay_time_secs(),
@@ -460,21 +539,25 @@ pub async fn bridge_stats(State(state): State<Arc<AppState>>) -> Json<serde_json
         })
     }).collect();
 
-    Json(serde_json::json!({
-        "bridge_version": "2.0.0",
+    serde_json::json!({
+        "bridge_enabled": enabled,
+        "deployed": false,
         "relay_queue_size": queue_size,
         "pending_relays": pending,
         "completed_relays": completed,
         "failed_relays": failed,
-        "success_rate_pct": if completed + failed > 0 { completed as f64 / (completed + failed) as f64 * 100.0 } else { 100.0 },
+        "success_rate_pct": if completed + failed > 0 {
+            serde_json::json!(completed as f64 / (completed + failed) as f64 * 100.0)
+        } else {
+            serde_json::Value::Null
+        },
         "total_locked_hsmc": total_locked as f64 / 1e8,
         "fee_vault": {
-            "total_collected_hsmc": bridge.fee_vault.total_collected_hsmc,
-            "withdrawable_units": bridge.fee_vault.withdrawable_units,
-            "vault_address": bridge.fee_vault.vault_address,
+            "total_collected_hsmc": b.fee_vault.total_collected_hsmc,
+            "withdrawable_units": b.fee_vault.withdrawable_units,
         },
         "supported_chains": chains,
-    }))
+    })
 }
 
 /// POST /bridge/verify-proof — verify a mint proof is authentic
@@ -482,7 +565,23 @@ pub async fn verify_mint_proof(
     State(state): State<Arc<AppState>>,
     Json(req): Json<MintProofRequest>,
 ) -> Json<serde_json::Value> {
+    let enabled = bridge_enabled();
     let bridge = state.bridge.read().await;
+    Json(verify_proof_json(&bridge, &req, enabled))
+}
+
+/// While the bridge is disabled there is no proof to verify: `valid: false`,
+/// no expected proof, no hash.
+fn verify_proof_json(bridge: &BridgeState, req: &MintProofRequest, enabled: bool) -> serde_json::Value {
+    if !enabled {
+        return serde_json::json!({
+            "valid": false,
+            "bridge_enabled": false,
+            "deployed": false,
+            "lock_id": req.lock_id,
+            "error": "Bridge is disabled: no wHSMC contract is deployed and no mint proof exists to verify.",
+        });
+    }
 
     // Find relay entry by lock_id or mainnet_tx_hash
     let entry = bridge.relay_queue.iter().find(|e|
@@ -495,7 +594,7 @@ pub async fn verify_mint_proof(
             let expected_proof = compute_mint_proof(&e.mainnet_tx_hash, e.amount_net, &e.dest_address);
             let proof_valid = expected_proof == req.mint_proof_hash;
 
-            Json(serde_json::json!({
+            serde_json::json!({
                 "valid": proof_valid,
                 "lock_id": e.lock_id,
                 "mainnet_tx_hash": e.mainnet_tx_hash,
@@ -505,20 +604,33 @@ pub async fn verify_mint_proof(
                 "dest_chain": e.dest_chain.name(),
                 "provided_proof": req.mint_proof_hash,
                 "expected_proof": if proof_valid { req.mint_proof_hash.clone() } else { expected_proof },
-            }))
+            })
         }
-        None => Json(serde_json::json!({
+        None => serde_json::json!({
             "valid": false,
             "error": "Lock not found. Proof cannot be verified.",
             "lock_id": req.lock_id,
-        }))
+        }),
     }
 }
 
 /// GET /bridge/relay-queue — internal monitoring of pending relays
 pub async fn get_relay_queue(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let enabled = bridge_enabled();
     let bridge = state.bridge.read().await;
     let now = chrono::Utc::now().timestamp();
+    Json(relay_queue_json(&bridge, now, enabled))
+}
+
+fn relay_queue_json(bridge: &BridgeState, now: i64, enabled: bool) -> serde_json::Value {
+    if !enabled {
+        return serde_json::json!({
+            "bridge_enabled": false,
+            "deployed": false,
+            "count": 0,
+            "queue": [],
+        });
+    }
     let queue: Vec<serde_json::Value> = bridge.relay_queue.iter()
         .filter(|e| e.status != RelayStatus::Completed && e.status != RelayStatus::Expired)
         .map(|e| serde_json::json!({
@@ -532,7 +644,7 @@ pub async fn get_relay_queue(State(state): State<Arc<AppState>>) -> Json<serde_j
             "has_errors": !e.error_log.is_empty(),
         }))
         .collect();
-    Json(serde_json::json!({ "count": queue.len(), "queue": queue }))
+    serde_json::json!({ "bridge_enabled": true, "count": queue.len(), "queue": queue })
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -645,7 +757,7 @@ fn bridge_err(msg: &str) -> Json<BridgeLockResponse> {
         mainnet_tx_hash: String::new(),
         dest_chain: String::new(),
         dest_chain_id: None,
-        evm_contract: String::new(),
+        deployed: false,
         mint_calldata: None,
         spl_instruction: None,
         htlc_script: None,
@@ -656,7 +768,6 @@ fn bridge_err(msg: &str) -> Json<BridgeLockResponse> {
         relay_time_secs: 0,
         confirmations_required: 0,
         expires_at: 0,
-        fee_vault_address: String::new(),
         mint_proof_hash: String::new(),
         error: Some(msg.to_string()),
     })
@@ -718,5 +829,163 @@ mod tests {
             assert!(chain.fee_bps() > 0,   "{} fee_bps must be > 0", chain.name());
             assert!(chain.relay_time_secs() > 0);
         }
+    }
+
+    // ── Bridge kill-switch (HSMC_BRIDGE_ENABLED, default false) ─────────
+
+    /// Collect every string in a JSON value (deep) so a whole response can be
+    /// scanned for addresses, hashes or proofs.
+    fn all_strings(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::String(s) => out.push(s.clone()),
+            serde_json::Value::Array(a) => for x in a { all_strings(x, out) },
+            serde_json::Value::Object(m) => for x in m.values() { all_strings(x, out) },
+            _ => {}
+        }
+    }
+
+    /// While the bridge is off no response may carry an address or a hash.
+    fn assert_no_onchain_refs(v: &serde_json::Value, what: &str) {
+        let mut strings = Vec::new();
+        all_strings(v, &mut strings);
+        for s in &strings {
+            assert!(!s.contains("0x"), "{what}: response carries an on-chain-looking value while the bridge is off: {s}");
+        }
+        // No 64-hex-char (32-byte) hash anywhere in the serialized response.
+        let text = v.to_string();
+        let mut run = 0usize;
+        let mut longest = 0usize;
+        for c in text.chars() {
+            if c.is_ascii_hexdigit() { run += 1; longest = longest.max(run); } else { run = 0; }
+        }
+        assert!(longest < 64, "{what}: response carries a hash-shaped hex string while the bridge is off");
+    }
+
+    #[test]
+    fn bridge_flag_defaults_to_off() {
+        assert!(!bridge_enabled_from(None));
+        assert!(!bridge_enabled_from(Some("")));
+        assert!(!bridge_enabled_from(Some("false")));
+        assert!(!bridge_enabled_from(Some("1")));
+        assert!(!bridge_enabled_from(Some("TRUE")));
+        assert!(bridge_enabled_from(Some("true")));
+        // Unset in a normal test environment -> off (the default).
+        if std::env::var("HSMC_BRIDGE_ENABLED").is_err() {
+            assert!(!bridge_enabled(), "bridge must be off when HSMC_BRIDGE_ENABLED is not set");
+        }
+    }
+
+    #[test]
+    fn lock_is_refused_with_410_when_bridge_disabled() {
+        let resp = bridge_disabled_response();
+        assert_eq!(resp.status(), StatusCode::GONE);
+
+        let body = bridge_disabled_body();
+        assert_eq!(body["ok"].as_bool(), Some(false));
+        assert_eq!(body["status"].as_str(), Some("bridge_disabled"));
+        assert_eq!(body["code"].as_str(), Some("hsmc_bridge_disabled"));
+        assert_eq!(body["deployed"].as_bool(), Some(false));
+        let msg = body["error"].as_str().unwrap();
+        assert!(msg.contains("disabled"));
+        assert!(msg.contains("no wHSMC contract is deployed"));
+        assert!(msg.contains("Nothing was locked"));
+        // No lock id, no hash, no calldata is handed out.
+        assert!(body.get("lock_id").is_none());
+        assert!(body.get("mainnet_tx_hash").is_none());
+        assert!(body.get("mint_calldata").is_none());
+        assert_no_onchain_refs(&body, "lock 410 body");
+    }
+
+    #[test]
+    fn read_routes_report_only_zeros_while_bridge_disabled() {
+        let state = BridgeState::default();
+        let stats = bridge_stats_json(&state, false);
+        let status = bridge_status_json(&state, "lock-does-not-exist", false);
+        let queue = relay_queue_json(&state, 0, false);
+        let verify = verify_proof_json(
+            &state,
+            &MintProofRequest {
+                lock_id: "lock-does-not-exist".into(),
+                mainnet_tx_hash: None,
+                mint_proof_hash: String::new(),
+            },
+            false,
+        );
+
+        for (name, v) in [("stats", &stats), ("status", &status), ("relay-queue", &queue), ("verify-proof", &verify)] {
+            assert_no_onchain_refs(v, name);
+        }
+
+        // /bridge/stats: zeros and empty, deployed false, no contract field.
+        assert_eq!(stats["bridge_enabled"].as_bool(), Some(false));
+        assert_eq!(stats["deployed"].as_bool(), Some(false));
+        assert_eq!(stats["relay_queue_size"].as_u64(), Some(0));
+        assert_eq!(stats["pending_relays"].as_u64(), Some(0));
+        assert_eq!(stats["completed_relays"].as_u64(), Some(0));
+        assert_eq!(stats["failed_relays"].as_u64(), Some(0));
+        assert!(stats["success_rate_pct"].is_null(), "success rate must not be invented");
+        assert_eq!(stats["total_locked_hsmc"].as_f64(), Some(0.0));
+        assert_eq!(stats["fee_vault"]["total_collected_hsmc"].as_f64(), Some(0.0));
+        assert_eq!(stats["fee_vault"]["withdrawable_units"].as_u64(), Some(0));
+        assert!(stats["fee_vault"].get("vault_address").is_none());
+        let chains = stats["supported_chains"].as_array().unwrap();
+        assert_eq!(chains.len(), 6);
+        for c in chains {
+            assert_eq!(c["deployed"].as_bool(), Some(false));
+            assert!(c.get("contract").is_none(), "no contract address may be reported");
+            assert_eq!(c["stats"]["total_locked_hsmc"].as_f64(), Some(0.0));
+            assert_eq!(c["stats"]["total_minted_hsmc"].as_f64(), Some(0.0));
+            assert_eq!(c["stats"]["total_relayed"].as_u64(), Some(0));
+            assert_eq!(c["stats"]["tvl_hsmc"].as_f64(), Some(0.0));
+            assert_eq!(c["stats"]["is_online"].as_bool(), Some(false));
+        }
+
+        // /bridge/status: not found, nothing invented.
+        assert_eq!(status["found"].as_bool(), Some(false));
+        assert_eq!(status["deployed"].as_bool(), Some(false));
+        assert!(status.get("mainnet_tx_hash").is_none());
+        assert!(status.get("mint_proof_hash").is_none());
+
+        // /bridge/verify-proof: no proof, no expected proof.
+        assert_eq!(verify["valid"].as_bool(), Some(false));
+        assert!(verify.get("expected_proof").is_none());
+        assert!(verify.get("provided_proof").is_none());
+
+        // /bridge/relay-queue: empty.
+        assert_eq!(queue["count"].as_u64(), Some(0));
+        assert_eq!(queue["queue"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn source_has_no_fabricated_addresses_and_gates_the_lock() {
+        let src = include_str!("bridge.rs");
+
+        // The three third-party addresses that used to be returned as "wHSMC",
+        // plus the other fabricated contract literals. Split so this guard's
+        // own text never contains them.
+        let forbidden = [
+            concat!("0xA193E42526F1FEA8", "C99AF609dcEabf30C1c29fAA"),
+            concat!("0x4d224452801ACEd8", "B2F0aebE155379bb5D594381"),
+            concat!("0x0d500B1d8E8eF31", "E21C99d1Db9A6444d3ADf1270"),
+            concat!("0xFee", "Vault"),
+            concat!("wHSMCToken", "MintAddress"),
+            concat!("atomic_swap", "_contract_xmr"),
+            concat!("htlc_contract", "_btc"),
+            concat!("whsmc", "_contract"),
+        ];
+        for bad in forbidden {
+            assert!(!src.contains(bad), "bridge.rs must not contain a fabricated address/helper: {bad}");
+        }
+
+        // The flag and the honest 410 exist...
+        assert!(src.contains("HSMC_BRIDGE_ENABLED"));
+        assert!(src.contains("hsmc_bridge_disabled"));
+        // ...and bridge_lock checks the flag before touching any bridge state.
+        let lock_fn_start = src.find("pub async fn bridge_lock(").expect("bridge_lock handler present");
+        let lock_fn = &src[lock_fn_start..];
+        let gate = lock_fn.find("if !bridge_enabled()").expect("bridge_lock must check bridge_enabled()");
+        let state_write = lock_fn.find("state.bridge.write()").expect("bridge_lock_enabled writes bridge state");
+        assert!(gate < state_write, "the HSMC_BRIDGE_ENABLED gate must come before any bridge state change");
+        assert!(lock_fn.contains("bridge_disabled_response()"), "the gate must return the 410 response");
     }
 }
