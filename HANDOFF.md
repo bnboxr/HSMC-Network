@@ -13,6 +13,7 @@ repete descoperirile. Tot ce urmează e verificat în cod pe `main`, cu `file:li
 - `docs/team/production-readiness-review-2026-11-07.md` — ce lipsește pentru producție (gate-uri, backup, supraveghere)
 - `docs/team/security-verification-plan-2026-11-07.md` — planul QA de 40 de cazuri pe P0-uri
 - `docs/team/HSMC-CANONICAL-FACTS.md` — faptele canonice ale lanțului, ca fișier de referință
+- `docs/team/owner-decisions-2026-12-19.md` — memoriul consolidat al deciziilor care țin de owner (D1–D21, cu ce blochează fiecare)
 
 ---
 
@@ -311,6 +312,11 @@ itemul 2 **nu se poate implementa pe nodul de azi**; sell-ul rămâne oprit pân
 | Android: notificări | implementăm sau scoatem `POST_NOTIFICATIONS` + cardul din Settings | scoatem până există funcția |
 | Domeniu | datele reale de registrant (nume, adresă, telefon, email) | fără ele nu există URL public |
 | Stripe | chei de **test** pentru HSMCPay | fără ele fluxul de cumpărare rămâne „scris, niciodată rulat" |
+
+**Memoriul consolidat (2026-12-19):** `docs/team/owner-decisions-2026-12-19.md` — 21 de decizii D1–D21
+(tabelul de mai sus + cele din `docs/ECOSYSTEM.md` §6 + Android), fiecare cu starea de azi, opțiunile,
+recomandarea echipei și ce blochează; plus 6 flag-uri pentru lead (inclusiv: comentariile din cod care
+atribuie owner-ului decizia de sell-off/buyback-off din PR #26, care a fost a echipei).
 
 ---
 
