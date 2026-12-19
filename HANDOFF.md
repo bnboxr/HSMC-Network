@@ -281,7 +281,10 @@ itemul 2 **nu se poate implementa pe nodul de azi**; sell-ul rămâne oprit pân
    blocajul de nod de mai sus.
 3. **Rulează planul QA de 40 de cazuri** (`docs/team/security-verification-plan-2026-11-07.md`) și
    fă-l gate de release. Azi testele existente encodează 3 dintre vulnerabilități; `tests/security/`
-   nu există încă.
+   nu există încă. Planul de teste pentru P0-urile de bani (fișiere, profile OPEN/LOCKED/FLAG-ON,
+   cazuri 1.1–7.9, testele existente care se schimbă) e în
+   `docs/team/money-p0-test-plan-2026-12-19.md`. Blocate pe contractul de tx-detail al nodului:
+   4 cazuri (hash refolosit, race, adresă greșită, sumă mică).
 4. **Producție (DevOps):** contract de configurare, gate-uri G1–G13, backup, supraveghere cu livrare
    reală a alertelor, `cargo test` scos din `continue-on-error`.
 5. **Repară jobul CI Rust.** `build`/`node-binary` eșuează la compilarea C++ a `librocksdb-sys` pe
