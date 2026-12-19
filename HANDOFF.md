@@ -332,3 +332,9 @@ secțiunea 3. „Livrat local" înseamnă „codul e complet și reachable", nu 
    verificate prin teste runtime**.
 4. Un singur task de scriere simultan; restul echipei lucrează în paralel pe analiză.
 5. Când ceva nu e adevărat, se scrie în document că nu e adevărat — nu se rotunjește în sus.
+6. **Fiecare schimbare actualizează acest fișier.** Orice modificare de cod, docs sau stare se
+   termină cu HANDOFF.md adus la zi (componenta atinsă, ce s-a schimbat, pasul următor, bara de
+   progres dacă s-a mișcat ceva real) și cu commit + push în **același** task. Un task care
+   schimbă proiectul dar lasă HANDOFF.md în urmă e considerat neterminat.
+7. `docs/ECOSYSTEM.md` se actualizează în același fel când schimbarea atinge ce este produsul sau
+   ce poate face (capabilitate nouă, capabilitate scoasă, gate nou, rută nouă).
