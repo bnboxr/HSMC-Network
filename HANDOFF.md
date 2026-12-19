@@ -265,6 +265,13 @@ fiecare din 1–7: `file:line`, exploatarea într-o propoziție, fixul minim, r�
 Grupări care se fac într-o singură editare: {1, 3, 7} pe blocul `/rest/v1`, {5, 6} pe
 `settleBuySession` + webhook, {2, 5} pe claim-ul atomic, {4} separat.
 
+**Addendum A8–A17 (2026-12-19):** `docs/team/money-p0-fix-spec-addendum-A8-A17-2026-12-19.md` —
+`/api/transfer` IDOR (A8), kill-switch sell lipsă pe webhook-ul de payout (A9), marker dev-mode (A10),
+`/stripe/create-payment-intent` orfan (A12), mining-server care bate HSMC oricui (A13), card necunoscut
+aprobat (A14), încă 8 tabele REST read-only (A15), `/stripe/payout/webhook` (A16),
+`GET /treasury/transactions` fără scoping (A17); A11 (`/auth/register` public) e decizie de owner.
+Ordinea PR-urilor: 4+A10 → A8 → 1+3+7+A15 → 5+6+A9+A12 → A14 → A13 → A17 → A16 (după sell on).
+
 **Blocaj nou (nodul):** `GET /tx/:hash` (`rust-node/hsmc-rpc/src/handlers.rs:98-121`) întoarce
 doar `{found, location, block_number, block_hash, tx}` — fără amount și fără to_address, pentru
 că `Block.transactions` e `Vec<String>` (`hsmc-core/src/block.rs:230`). Verificarea depunerii din
