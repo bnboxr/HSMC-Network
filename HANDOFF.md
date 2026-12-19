@@ -219,6 +219,20 @@ Din `docs/team/api-security-review-2026-11-07.md` și `docs/team/hsmcpay-gap-ana
 
 Niciuna nu e expusă public azi (API-ul nu rulează public), dar toate se activează la expunere.
 
+**Spec de implementare (2026-12-19):** `docs/team/money-p0-fix-spec-2026-12-19.md` — pentru
+fiecare din 1–7: `file:line`, exploatarea într-o propoziție, fixul minim, răspunsurile așteptate
+și testul care dovedește că exploatarea e blocată. Ordinea recomandată: **4 → 1 → 7 → 3 → 5 → 6
+→ 2** (4 primul: fără el niciun test nu poate rula în profil production-like; 2 ultimul).
+Grupări care se fac într-o singură editare: {1, 3, 7} pe blocul `/rest/v1`, {5, 6} pe
+`settleBuySession` + webhook, {2, 5} pe claim-ul atomic, {4} separat.
+
+**Blocaj nou (nodul):** `GET /tx/:hash` (`rust-node/hsmc-rpc/src/handlers.rs:98-121`) întoarce
+doar `{found, location, block_number, block_hash, tx}` — fără amount și fără to_address, pentru
+că `Block.transactions` e `Vec<String>` (`hsmc-core/src/block.rs:230`). Verificarea depunerii din
+itemul 2 **nu se poate implementa pe nodul de azi**; sell-ul rămâne oprit până când nodul
+întoarce corpul tranzacției (sau un `/tx/:hash/detail`). Confirmările se pot calcula deja ca
+`GET /info height − block_number`.
+
 ---
 
 ## 7. Următorii pași, în ordine
@@ -226,10 +240,15 @@ Niciuna nu e expusă public azi (API-ul nu rulează public), dar toate se active
 1. **Închide bridge-ul în RPC** — `HSMC_BRIDGE_ENABLED=false` implicit, `/bridge/lock` → 410, adresele
    terțe șterse din cod (nu ascunse în spatele unui flag), `deployed: false` în toate răspunsurile,
    teste care verifică absența lor. Model: PR #26.
-2. **Închide P0-urile de bani** din secțiunea 6, în ordinea 1 → 7, fiecare cu teste runtime care
-   dovedesc că exploatarea e blocată (nu doar că „codul arată bine").
+2. **Închide P0-urile de bani** din secțiunea 6, după spec-ul din `docs/team/money-p0-fix-spec-2026-12-19.md`,
+   în ordinea **4 → 1 → 7 → 3 → 5 → 6 → 2**, fiecare cu testele runtime care dovedesc că exploatarea e
+   blocată (nu doar că „codul arată bine"). Testele existente care encodează vulnerabilitățile
+   (`wallet.test.ts`, `full-flow.test.ts`, `hsmcpay-sell-disabled.test.ts`, `stripe*.test.ts`,
+   `treasury.test.ts`, `helpers/api-server.ts`) se schimbă în același PR. Itemul 2 depinde de
+   blocajul de nod de mai sus.
 3. **Rulează planul QA de 40 de cazuri** (`docs/team/security-verification-plan-2026-11-07.md`) și
-   fă-l gate de release. Azi testele existente encodează 3 dintre vulnerabilități.
+   fă-l gate de release. Azi testele existente encodează 3 dintre vulnerabilități; `tests/security/`
+   nu există încă.
 4. **Producție (DevOps):** contract de configurare, gate-uri G1–G13, backup, supraveghere cu livrare
    reală a alertelor, `cargo test` scos din `continue-on-error`.
 5. **Repară jobul CI Rust.** `build`/`node-binary` eșuează la compilarea C++ a `librocksdb-sys` pe
