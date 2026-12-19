@@ -25,6 +25,22 @@ truth for the business's work, and the only copy that survives a machine replace
 5. **Finish clean.** Every delegation ends with the default branch checked out, a clean
    working tree, and the remote up to date with what the member pushed.
 
+## Owner directive — every change updates HANDOFF.md (2026-12-19)
+
+1. **HANDOFF.md is part of the work, not a separate task.** Every change ends by updating
+   `HANDOFF.md`: what changed, the current state of that component, whether it moved from
+   not-started to partial to done, and what the next step now is.
+2. **The update is pushed in the same task as the change.** Code, docs or a report — if the
+   project changed, `HANDOFF.md` changes with it and both land in the same branch, the same
+   commit or PR, and on `main`. A change that leaves `HANDOFF.md` describing the old state
+   is unfinished.
+3. **Keep the progress bars honest.** When a component's real state moves, its bar and the
+   overall bar move with it. Never raise a bar for code that has not run, and never leave a
+   bar low after something was verified.
+4. **`docs/ECOSYSTEM.md` gets the same treatment** whenever the change alters what the
+   product is or what it can do — new capability, removed capability, new gate, new route.
+5. **Reports name the PR** that carried both the change and the `HANDOFF.md` update.
+
 ## Default Process
 1. Members pull the latest default branch and branch off it.
 2. Members work on a feature branch, commit with a descriptive message, push, and open a PR.
